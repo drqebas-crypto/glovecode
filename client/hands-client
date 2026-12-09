@@ -1,0 +1,326 @@
+#!/usr/bin/env python3
+"""hands-client v2: front door to the opencode-hands daemon (local unix socket).
+
+hands-client [global opts] <command> [command opts]     (global opts also accepted after the command)
+  health | list | call TOOL | batch | evict | mcp-status | mcp-connect SERVER
+  | mcp-disconnect SERVER | mcp-refresh [SERVER] | mcp-reload
+
+Every run prints valid JSON on stdout (batch: one JSON line per reply; call --raw: result.output on success).
+Exit codes: 0 ok | 1 daemon refused (not retryable) | 2 daemon error, retryable, retries used up | 3 client, usage or transport failure.
+Run as ubuntu:  sudo -n -u ubuntu /home/ubuntu/bin/hands-client ...
+"""
+import argparse, json, os, pwd, re, socket, stat, sys, time
+
+ROOT = "/home/ubuntu/hands-work"
+AUDIT = "/home/ubuntu/.local/state/opencode-hands/client-audit.jsonl"
+MAX_REPLY = 64 * 1024 * 1024
+
+
+class ClientError(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code, self.message = code, message
+
+
+def emit(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+
+def die(code, message, audit=None):
+    emit({"ok": False, "result": None, "error": {"code": code, "message": message, "retryable": False}, "client": True})
+    if audit is not None:
+        audit["ok"], audit["code"] = False, code
+        write_audit(audit)
+    sys.exit(3)
+
+
+def write_audit(a):
+    if a.get("noaudit"):
+        return
+    try:
+        rec = {k: v for k, v in a.items() if k != "noaudit"}
+        rec["ms"] = int((time.time() - rec.pop("t0")) * 1000)
+        rec["ts"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        with open(AUDIT, "a") as f:
+            f.write(json.dumps(rec) + "\n")
+    except Exception:
+        pass
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        die("CLIENT_BAD_ARGS", message)
+
+
+def add_common(p, sup):
+    d = argparse.SUPPRESS if sup else None
+    p.add_argument("--socket", default=d)
+    p.add_argument("--ws", default=argparse.SUPPRESS if sup else "default")
+    p.add_argument("--cwd", default=d)
+    p.add_argument("--create-ws", action="store_true", default=argparse.SUPPRESS if sup else False)
+    p.add_argument("--timeout-ms", type=int, default=argparse.SUPPRESS if sup else 40000)
+    p.add_argument("--retries", type=int, default=argparse.SUPPRESS if sup else 2)
+    p.add_argument("--no-audit", action="store_true", default=argparse.SUPPRESS if sup else False)
+
+
+def build():
+    ap = Parser(prog="hands-client", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    add_common(ap, False)
+    sub = ap.add_subparsers(dest="op", required=True, parser_class=Parser)
+    for name in ("health", "list", "evict", "mcp-status", "mcp-reload"):
+        add_common(sub.add_parser(name), True)
+    c = sub.add_parser("call"); add_common(c, True)
+    c.add_argument("tool")
+    g = c.add_mutually_exclusive_group()
+    g.add_argument("--args-json", help='JSON object string, or "-" to read it from stdin')
+    g.add_argument("--args-file", help="read the JSON args object from this file")
+    g.add_argument("--stdin", action="store_true", help="read the JSON args object from stdin")
+    c.add_argument("--file", help="shortcut: args.filePath")
+    c.add_argument("--content-file", help="shortcut: args.content = text of this file (write)")
+    c.add_argument("--cmd", help="shortcut: args.command (bash)")
+    c.add_argument("--raw", action="store_true", help="on success print result.output only")
+    b = sub.add_parser("batch"); add_common(b, True)
+    b.add_argument("--stop-on-error", action="store_true")
+    for name in ("mcp-connect", "mcp-disconnect"):
+        m = sub.add_parser(name); add_common(m, True); m.add_argument("server")
+    r = sub.add_parser("mcp-refresh"); add_common(r, True); r.add_argument("server", nargs="?")
+    return ap
+
+
+def socket_path(a):
+    if a.socket:
+        return a.socket
+    if os.environ.get("HANDS_SOCKET"):
+        return os.environ["HANDS_SOCKET"]
+    own = "/run/user/%d/opencode-hands.sock" % os.getuid()
+    # Own uid first: sudoers here keeps XDG_RUNTIME_DIR (env_keep), so under `sudo -u ubuntu` it still points at the CALLER's dir.
+    if os.path.exists(own) or not os.environ.get("XDG_RUNTIME_DIR"):
+        return own
+    return os.path.join(os.environ["XDG_RUNTIME_DIR"], "opencode-hands.sock")
+
+
+def check_socket(path):
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        try:
+            ub = pwd.getpwnam("ubuntu")
+            alt = "/run/user/%d/opencode-hands.sock" % ub.pw_uid
+            if os.getuid() != ub.pw_uid and os.path.exists(alt):
+                raise ClientError("CLIENT_WRONG_USER", "socket not found at %s; run as ubuntu: sudo -n -u ubuntu /home/ubuntu/bin/hands-client ..." % path)
+        except KeyError:
+            pass
+        raise ClientError("CLIENT_CONNECT_FAILED", "socket not found at %s (is opencode-hands.service running? try: systemctl --user status opencode-hands as ubuntu)" % path)
+    except PermissionError:
+        raise ClientError("CLIENT_WRONG_USER", "no permission for %s; run as ubuntu: sudo -n -u ubuntu /home/ubuntu/bin/hands-client ..." % path)
+    if not stat.S_ISSOCK(st.st_mode):
+        raise ClientError("CLIENT_CONNECT_FAILED", "%s is not a socket" % path)
+
+
+def resolve_cwd(a, need, may_create=True):
+    """Return workspace dir for ops that need one, else None."""
+    if a.cwd:
+        real = os.path.realpath(a.cwd)
+        if not (real == ROOT or real.startswith(ROOT + "/")) or not os.path.isdir(real):
+            raise ClientError("CLIENT_WS_NOT_FOUND", "--cwd must be an existing directory under %s: %s" % (ROOT, a.cwd))
+        return real
+    if not need:
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", a.ws) or a.ws in (".", ".."):
+        raise ClientError("CLIENT_BAD_ARGS", "bad --ws name %r (letters, digits, _ . - only, max 64)" % a.ws)
+    d = os.path.join(ROOT, a.ws)
+    if not os.path.isdir(d):
+        if may_create and (a.ws == "default" or a.create_ws):
+            os.makedirs(d, exist_ok=True)
+        else:
+            have = sorted(x for x in os.listdir(ROOT) if os.path.isdir(os.path.join(ROOT, x))) if os.path.isdir(ROOT) else []
+            raise ClientError("CLIENT_WS_NOT_FOUND", "workspace %r does not exist; add --create-ws to make it. Existing: %s" % (a.ws, ", ".join(have) or "none"))
+    return d
+
+
+class Conn:
+    def __init__(self, path, timeout):
+        self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.s.settimeout(timeout)
+        self.buf = b""
+        try:
+            self.s.connect(path)
+        except OSError as e:
+            raise ClientError("CLIENT_CONNECT_FAILED", "cannot connect to %s: %s" % (path, e))
+
+    def ask(self, req, timeout=None):
+        if timeout:
+            self.s.settimeout(timeout)
+        try:
+            self.s.sendall((json.dumps(req) + "\n").encode())
+            while b"\n" not in self.buf:
+                d = self.s.recv(1 << 20)
+                if not d:
+                    raise ClientError("CLIENT_CONNECT_FAILED", "daemon closed the connection before a complete reply (no newline terminator); it may have crashed or restarted")
+                self.buf += d
+                if len(self.buf) > MAX_REPLY:
+                    raise ClientError("CLIENT_CONNECT_FAILED", "reply larger than %d bytes" % MAX_REPLY)
+        except socket.timeout:
+            raise ClientError("CLIENT_TIMEOUT", "no reply from daemon within %.0f s" % (timeout or self.s.gettimeout()))
+        except OSError as e:
+            raise ClientError("CLIENT_CONNECT_FAILED", "socket error: %s" % e)
+        line, _, self.buf = self.buf.partition(b"\n")
+        try:
+            return json.loads(line)
+        except ValueError as e:
+            raise ClientError("CLIENT_CONNECT_FAILED", "daemon sent a reply that is not JSON: %s" % e)
+
+    def close(self):
+        try:
+            self.s.close()
+        except OSError:
+            pass
+
+
+def call_args(a):
+    raw = None
+    if a.args_json is not None:
+        raw = sys.stdin.read() if a.args_json == "-" else a.args_json
+    elif a.args_file:
+        try:
+            raw = open(a.args_file, encoding="utf-8").read()
+        except OSError as e:
+            raise ClientError("CLIENT_INVALID_ARGS", "cannot read --args-file: %s" % e)
+    elif a.stdin:
+        raw = sys.stdin.read()
+    try:
+        args = json.loads(raw) if raw not in (None, "") else {}
+    except ValueError as e:
+        raise ClientError("CLIENT_INVALID_ARGS", "args are not valid JSON: %s" % e)
+    if not isinstance(args, dict):
+        raise ClientError("CLIENT_INVALID_ARGS", "args must be a JSON object")
+    if a.file:
+        args["filePath"] = a.file
+    if a.cmd is not None:
+        args["command"] = a.cmd
+    if a.content_file:
+        try:
+            args["content"] = open(a.content_file, encoding="utf-8").read()
+        except (OSError, UnicodeDecodeError) as e:
+            raise ClientError("CLIENT_INVALID_ARGS", "cannot read --content-file: %s" % e)
+    return args
+
+
+def exit_for(j):
+    if j.get("ok"):
+        return 0
+    return 2 if (j.get("error") or {}).get("retryable") else 1
+
+
+def main():
+    a = build().parse_args()
+    audit = {"t0": time.time(), "uid": os.getuid(), "ppid": os.getppid(), "op": a.op, "ws": a.cwd or a.ws, "tool": getattr(a, "tool", None),
+             "ok": None, "code": None, "attempts": 0, "noaudit": a.no_audit}
+    if not 1 <= a.timeout_ms <= 600000:
+        die("CLIENT_BAD_ARGS", "--timeout-ms must be 1..600000", audit)
+    if not 0 <= a.retries <= 10:
+        die("CLIENT_BAD_ARGS", "--retries must be 0..10", audit)
+    try:
+        need_cwd = a.op not in ("health", "mcp-reload")
+        cwd = resolve_cwd(a, need_cwd, may_create=a.op in ("call", "batch"))
+        path = socket_path(a)
+        check_socket(path)
+        conn = Conn(path, a.timeout_ms / 1000.0 + 5)
+        try:
+            if a.op == "batch":
+                code = run_batch(a, conn, cwd, audit)
+                audit["ok"] = code == 0
+                write_audit(audit)
+                sys.exit(code)
+            req, tmo = make_request(a, cwd)
+            j = None
+            started = time.time()
+            for attempt in range(a.retries + 1):
+                audit["attempts"] = attempt + 1
+                j = conn.ask(req, tmo)
+                if j.get("ok") or not (j.get("error") or {}).get("retryable") or attempt == a.retries:
+                    break
+                wait = 0.5 * 2 ** attempt
+                if (time.time() - started + wait) * 1000 > a.timeout_ms:
+                    break
+                sys.stderr.write("[hands-client] retry %d/%d code=%s sleep=%.1fs\n" % (attempt + 1, a.retries, (j.get("error") or {}).get("code"), wait))
+                time.sleep(wait)
+        finally:
+            conn.close()
+    except ClientError as e:
+        die(e.code, e.message, audit)
+    audit["ok"], audit["code"] = bool(j.get("ok")), (j.get("error") or {}).get("code")
+    write_audit(audit)
+    if a.op == "call" and a.raw and j.get("ok"):
+        out = (j.get("result") or {}).get("output")
+        sys.stdout.write(out if isinstance(out, str) else json.dumps(out))
+        if isinstance(out, str) and not out.endswith("\n"):
+            sys.stdout.write("\n")
+    else:
+        emit(j)
+    sys.exit(exit_for(j))
+
+
+def make_request(a, cwd):
+    t = a.timeout_ms
+    if a.op == "health":
+        return {"id": "h", "op": "health"}, 30
+    if a.op == "list":
+        return {"id": "l", "op": "list", "cwd": cwd}, 30
+    if a.op == "evict":
+        return {"id": "e", "op": "evict", "cwd": cwd}, 30
+    if a.op == "mcp-reload":
+        return {"id": "m", "op": "mcp_reload"}, t / 1000.0 + 5
+    if a.op in ("mcp-status", "mcp-connect", "mcp-disconnect", "mcp-refresh"):
+        req = {"id": "m", "op": a.op.replace("-", "_"), "cwd": cwd}
+        if getattr(a, "server", None):
+            req["server"] = a.server
+        return req, t / 1000.0 + 5
+    return {"id": "c", "op": "call", "tool": a.tool, "cwd": cwd, "timeout_ms": t, "args": call_args(a)}, t / 1000.0 + 5
+
+
+def run_batch(a, conn, cwd, audit):
+    """JSONL in on stdin, JSONL out. A line is {"tool":..,"args":{..},"timeout_ms"?:..} or a full daemon request with "op"."""
+    worst = 0
+    n = 0
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        n += 1
+        try:
+            item = json.loads(line)
+            if not isinstance(item, dict):
+                raise ValueError("line is not an object")
+        except ValueError as e:
+            emit({"ok": False, "result": None, "error": {"code": "CLIENT_INVALID_ARGS", "message": "line %d: %s" % (n, e), "retryable": False}, "client": True})
+            return 3
+        if "op" not in item:
+            if "tool" not in item:
+                emit({"ok": False, "result": None, "error": {"code": "CLIENT_INVALID_ARGS", "message": "line %d: need tool or op" % n, "retryable": False}, "client": True})
+                return 3
+            item = {"id": item.get("id", str(n)), "op": "call", "tool": item["tool"], "args": item.get("args", {}), "timeout_ms": item.get("timeout_ms", a.timeout_ms)}
+        item.setdefault("id", str(n))
+        if item["op"] != "health" and item["op"] != "mcp_reload":
+            item["cwd"] = cwd
+        tmo = (item.get("timeout_ms") or a.timeout_ms) / 1000.0 + 5
+        try:
+            j = conn.ask(item, tmo)
+        except ClientError as e:
+            emit({"ok": False, "result": None, "error": {"code": e.code, "message": e.message, "retryable": False}, "client": True})
+            return 3
+        emit(j)
+        c = exit_for(j)
+        if c:
+            if c == 1:
+                worst = 1
+            elif worst == 0:
+                worst = 2
+            if a.stop_on_error:
+                break
+    return worst
+
+
+if __name__ == "__main__":
+    main()

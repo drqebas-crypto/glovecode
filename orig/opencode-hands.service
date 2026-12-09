@@ -1,0 +1,26 @@
+[Unit]
+Description=opencode-hands LSP diagnostics daemon (Phase 1B-3 binary)
+
+[Service]
+TimeoutStopSec=10
+Type=simple
+WorkingDirectory=/home/ubuntu/.local/state/opencode-hands/state
+KillMode=control-group
+KillSignal=SIGTERM
+SendSIGKILL=yes
+MemoryHigh=2G
+MemoryMax=2G
+MemorySwapMax=0
+Environment=BUN_JSC_gcMaxHeapSize=268435456
+Environment=OPENCODE_DISABLE_LSP_DOWNLOAD=true
+Environment=XDG_DATA_HOME=/home/ubuntu/.local/state/opencode-hands/data
+Environment=XDG_CONFIG_HOME=/home/ubuntu/.local/state/opencode-hands/config
+Environment=XDG_CACHE_HOME=/home/ubuntu/.local/state/opencode-hands/cache
+Environment=XDG_STATE_HOME=/home/ubuntu/.local/state/opencode-hands/state
+Environment=TMPDIR=/tmp/opencode-hands
+Environment=PATH=/home/ubuntu/.local/state/opencode-hands/bin:/home/ubuntu/.bun/bin:/usr/local/bin:/usr/bin:/bin
+ExecStartPre=/usr/bin/mkdir -p /tmp/opencode-hands
+ExecStart=/home/ubuntu/bin/opencode-hands serve --socket %t/opencode-hands.sock --max-instances 3 --idle-ttl-ms 1800000 --default-timeout-ms 30000
+
+[Install]
+WantedBy=default.target
