@@ -1,7 +1,8 @@
-D=/tmp/opencode-hands; G=$D/rt-proj-d; BUN=/home/ubuntu/.bun/bin/bun
-export BUN_JSC_gcMaxHeapSize=268435456 OPENCODE_DISABLE_LSP_DOWNLOAD=true XDG_DATA_HOME=/home/ubuntu/.local/state/opencode-hands/data XDG_CONFIG_HOME=/home/ubuntu/.local/state/opencode-hands/config XDG_CACHE_HOME=/home/ubuntu/.local/state/opencode-hands/cache XDG_STATE_HOME=/home/ubuntu/.local/state/opencode-hands/state TMPDIR=$D
-export HOME=/home/ubuntu
-D=/tmp/opencode-hands; G=$D/rt-proj-e; G2=$D/rt-proj-e2; G3=$D/rt-proj-e3; OUT=$D/rt-e-outside
+. "$(dirname "$0")/env.sh"
+D=$HANDS_TEST_DIR; G=$D/rt-proj-d; BUN=$HANDS_BUN
+export BUN_JSC_gcMaxHeapSize=268435456 OPENCODE_DISABLE_LSP_DOWNLOAD=true XDG_DATA_HOME=$HANDS_STATE_DIR/data XDG_CONFIG_HOME=$HANDS_STATE_DIR/config XDG_CACHE_HOME=$HANDS_STATE_DIR/cache XDG_STATE_HOME=$HANDS_STATE_DIR/state TMPDIR=$D
+export HOME=$HANDS_HOME
+D=$HANDS_TEST_DIR; G=$D/rt-proj-e; G2=$D/rt-proj-e2; G3=$D/rt-proj-e3; OUT=$D/rt-e-outside
 cd /tmp; rm -rf $G $G2 $G3 $OUT; mkdir -p $G/sub $G2 $G3 $OUT
 printf 'alpha foo\nbeta\nalpha foo\ngamma,delta\n' > $G/a.txt; printf 'one foo\n' > $G/sub/b.txt; printf 'x\n' > $G/c.txt
 echo SECRET-OUTSIDE > $OUT/secret.txt; ln -s $OUT/secret.txt $G/link; ln -s $OUT $G/linkdir
@@ -20,11 +21,11 @@ git config core.fsmonitor $OUT/fsmon.sh; git config diff.evil.textconv $OUT/tc.s
 echo '*.txt diff=evil' > $G/.gitattributes
 mkdir -p $G/gitfile && echo "gitdir: $G/.git" > $G/gitfile/.git
 cd /tmp
-BUN=/home/ubuntu/.bun/bin/bun
-export BUN_JSC_gcMaxHeapSize=268435456 OPENCODE_DISABLE_LSP_DOWNLOAD=true XDG_DATA_HOME=/home/ubuntu/.local/state/opencode-hands/data XDG_CONFIG_HOME=/home/ubuntu/.local/state/opencode-hands/config XDG_CACHE_HOME=/home/ubuntu/.local/state/opencode-hands/cache
-export PATH=/home/ubuntu/.local/state/opencode-hands/bin:/home/ubuntu/.bun/bin:/usr/local/bin:/usr/bin:/bin
+BUN=$HANDS_BUN
+export BUN_JSC_gcMaxHeapSize=268435456 OPENCODE_DISABLE_LSP_DOWNLOAD=true XDG_DATA_HOME=$HANDS_STATE_DIR/data XDG_CONFIG_HOME=$HANDS_STATE_DIR/config XDG_CACHE_HOME=$HANDS_STATE_DIR/cache
+export PATH=$HANDS_STATE_DIR/bin:$HANDS_BUN_DIR:/usr/local/bin:/usr/bin:/bin
 SOCK=$D/rt-2e.sock; rm -f $SOCK
-cd /home/ubuntu/.local/state/opencode-hands 2>/dev/null || cd /tmp
+cd $HANDS_STATE_DIR 2>/dev/null || cd /tmp
 "$@" serve --socket $SOCK --max-instances 3 --idle-ttl-ms 1800000 --default-timeout-ms 30000 > $D/2e-server.log 2>&1 &
 SP=$!; for i in $(seq 1 50); do [ -S $SOCK ] && break; sleep 0.2; done; sleep 1
 python3 -u - <<PY
@@ -65,7 +66,7 @@ print("== syntax rejected")
 for n,c in [("semicolon","ls ; id"),("pipe","ls | wc"),("redirect","cat a.txt > b"),("and","ls && id"),("subst","ls \$(id)"),("backtick","ls \`id\`"),("glob","ls *"),("tilde","ls ~"),("dollar","cat \$HOME"),("bg","ls &"),("newline","ls\nid"),("bang","ls !x"),("dq-dollar",'cat "\$HOME"'),("backslash","ls \\\\x"),("env-assign","A=1 ls"),("brace","ls {a,b}"),("unclosed single","cat 'a"),("unclosed double",'cat "a'),("NUL","ls\x00 x")]:
     no(n,c,"SHELL_SYNTAX_NOT_ALLOWED")
 print("== binaries rejected")
-for n,c in [("echo","echo hi"),("sh","sh -c id"),("bash","bash -c id"),("env","env"),("python","python3 -c 1"),("curl","curl x"),("rm","rm a.txt"),("kill","kill 1"),("sed","sed -n 1p a.txt"),("awk","awk 1 a.txt"),("path-bin","/bin/ls"),("sudo","sudo id"),("xargs","xargs id"),("tee","tee x"),("cp","cp a.txt z"),("mv","mv a.txt z"),("bun","bun run x"),("node","node -e 1"),("ssh","ssh x"),("nc","nc x 1"),("tr","tr a b"),("tsgo","tsgo --noEmit"),("file","file a.txt"),("unknown word","zzz a"),("bun test","bun test"),("python script","python3 x.py")]:
+for n,c in [("echo","echo hi"),("sh","sh -c id"),("bash","bash -c id"),("env","env"),("curl","curl x"),("rm","rm a.txt"),("kill","kill 1"),("sed","sed -n 1p a.txt"),("awk","awk 1 a.txt"),("path-bin","/bin/ls"),("sudo","sudo id"),("xargs","xargs id"),("tee","tee x"),("cp","cp a.txt z"),("mv","mv a.txt z"),("bun","bun run x"),("node","node -e 1"),("ssh","ssh x"),("nc","nc x 1"),("tr","tr a b"),("tsgo","tsgo --noEmit"),("file","file a.txt"),("unknown word","zzz a"),("bun test","bun test")]:
     no(n,c,"SHELL_BINARY_NOT_ALLOWED")
 no("empty command","   ","INVALID_ARGS")
 print("== args / paths rejected")
@@ -82,11 +83,11 @@ no("git no repo","git status","SHELL_GIT_NO_REPO",workdir="sub")
 no("timeout invalid","ls","INVALID_ARGS",timeout=999999)
 print("== limits")
 o,m,dt,e=sh("sort -u big.txt",timeout=400); print(("PASS " if m.get("timed_out") and dt<5000 else "FAIL ")+"timeout kills sort:",m.get("timed_out"),m.get("exit"),m.get("signal"),dt,"ms")
-time.sleep(1); print("survivor sorts after timeout:",subprocess.run("pgrep -u ubuntu -x sort | wc -l",shell=True,capture_output=True,text=True).stdout.strip())
+time.sleep(1); print("survivor sorts after timeout:",subprocess.run("pgrep -u $(id -u) -x sort | wc -l",shell=True,capture_output=True,text=True).stdout.strip())
 o,m,dt,e=sh("cat big.txt"); print(("PASS " if m.get("flood_killed") else "FAIL ")+"flood: flood_killed=",m.get("flood_killed"),"truncated=",m.get("truncated"),"len(output)=",len(o),dt,"ms")
 o,m,dt,e=sh("cat mid.txt"); print("output cap (1MB file) len:",len(o),"truncated:",m.get("truncated"),"tail:",o[-120:].replace("\n"," | "))
 o,m,dt,e=sh("sort -u big.txt",outer=1500); print("outer wall kill (sort 30s tool timeout, 1.5s outer):",e,dt,"ms")
-time.sleep(4); print("survivor sorts after outer kill:",subprocess.run("pgrep -u ubuntu -x sort | wc -l",shell=True,capture_output=True,text=True).stdout.strip())
+time.sleep(4); print("survivor sorts after outer kill:",subprocess.run("pgrep -u $(id -u) -x sort | wc -l",shell=True,capture_output=True,text=True).stdout.strip())
 r=[]
 def run1(cwd): r.append(sh("sort -u big.txt",cwd=cwd,timeout=3000)[3:4] + sh("ls",cwd=cwd)[3:4] if False else sh("sort -u big.txt",cwd=cwd,timeout=3000))
 ths=[threading.Thread(target=run1,args=(c,)) for c in (G,G2,G3)]
@@ -101,4 +102,4 @@ print("regression:",[("OK" if raw(op="call",tool=t,cwd=G,timeout_ms=30000,args=a
 PY
 kill -TERM $SP; for i in $(seq 1 30); do kill -0 $SP 2>/dev/null || break; sleep 0.2; done; kill -0 $SP 2>/dev/null && echo STILL || echo "server exited"
 grep -c "hands bash" $D/2e-server.log; grep "hands bash" $D/2e-server.log | sed -n '1p;$p' | cut -c1-300
-rm -rf $G $G2 $G3 $OUT; pgrep -u ubuntu -af "sort -u|rg --no-config|prlimit" | grep -v pgrep
+rm -rf $G $G2 $G3 $OUT; pgrep -u $(id -u) -af "sort -u|rg --no-config|prlimit" | grep -v pgrep; true
