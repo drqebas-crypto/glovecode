@@ -1,10 +1,11 @@
-D=/tmp/opencode-hands; G=$D/rt-proj-i; BUN=/home/ubuntu/.bun/bin/bun
-export BUN_JSC_gcMaxHeapSize=268435456 OPENCODE_DISABLE_LSP_DOWNLOAD=true XDG_DATA_HOME=/home/ubuntu/.local/state/opencode-hands/data XDG_CONFIG_HOME=/home/ubuntu/.local/state/opencode-hands/config XDG_CACHE_HOME=/home/ubuntu/.local/state/opencode-hands/cache
-export PATH=/home/ubuntu/.local/state/opencode-hands/bin:/home/ubuntu/.bun/bin:/usr/local/bin:/usr/bin:/bin
-cd /tmp; rm -rf $G /tmp/opencode-hands/h-victim.txt; mkdir -p $G/sub; echo hi > $G/a.txt; echo ORIG > /tmp/opencode-hands/h-victim.txt
+. "$(dirname "$0")/env.sh"
+D=$HANDS_TEST_DIR; G=$D/rt-proj-i; BUN=$HANDS_BUN
+export BUN_JSC_gcMaxHeapSize=268435456 OPENCODE_DISABLE_LSP_DOWNLOAD=true XDG_DATA_HOME=$HANDS_STATE_DIR/data XDG_CONFIG_HOME=$HANDS_STATE_DIR/config XDG_CACHE_HOME=$HANDS_STATE_DIR/cache
+export PATH=$HANDS_STATE_DIR/bin:$HANDS_BUN_DIR:/usr/local/bin:/usr/bin:/bin
+cd /tmp; rm -rf $G $HANDS_TEST_DIR/h-victim.txt; mkdir -p $G/sub; echo hi > $G/a.txt; echo ORIG > $HANDS_TEST_DIR/h-victim.txt
 printf 'import time\nprint("start",flush=True)\ntime.sleep(33)\nprint("end")\n' > $G/slow.py
 SOCK=$D/rt-2i.sock; rm -f $SOCK
-cd /home/ubuntu/.local/state/opencode-hands 2>/dev/null || cd /tmp
+cd $HANDS_STATE_DIR 2>/dev/null || cd /tmp
 "$@" serve --socket $SOCK --max-instances 2 --idle-ttl-ms 1800000 --default-timeout-ms 30000 > $D/2i-server.log 2>&1 &
 SP=$!; for i in $(seq 1 50); do [ -S $SOCK ] && break; sleep 0.2; done; sleep 1
 python3 -u - <<PY
@@ -34,8 +35,8 @@ show("H1 apply_patch add skip_lsp",call("apply_patch",{"patchText":"*** Begin Pa
 # a5
 show("H5 write new file",call("write",{"filePath":G+"/e1.txt","content":"one\n"})); print("   mode: %o"%(os.stat(G+"/e1.txt").st_mode&0o777),"content",repr(open(G+"/e1.txt").read()))
 show("H5 write existing without read (expect EDIT_REQUIRES_READ)",call("write",{"filePath":G+"/a.txt","content":"x"}))
-show("H5 dangling symlink target (expect refusal)",(os.symlink("/tmp/opencode-hands/h-victim.txt",G+"/dl.txt") or call("write",{"filePath":G+"/dl.txt","content":"PWNED"})))
-print("   victim:",open("/tmp/opencode-hands/h-victim.txt").read().strip())
+show("H5 dangling symlink target (expect refusal)",(os.symlink("$HANDS_TEST_DIR/h-victim.txt",G+"/dl.txt") or call("write",{"filePath":G+"/dl.txt","content":"PWNED"})))
+print("   victim:",open("$HANDS_TEST_DIR/h-victim.txt").read().strip())
 os.remove(G+"/dl.txt")
 # race: flip a symlink in at the target path while writes run
 stop=False; hits=0
@@ -44,7 +45,7 @@ def racer():
     while not stop:
         for i in range(20):
             p=G+"/race%d.txt"%i
-            try: os.symlink("/tmp/opencode-hands/h-victim.txt",p)
+            try: os.symlink("$HANDS_TEST_DIR/h-victim.txt",p)
             except Exception: pass
         n+=1
 th=threading.Thread(target=racer); th.start()
@@ -53,16 +54,16 @@ for i in range(20):
     j=call("write",{"filePath":G+"/race%d.txt"%i,"content":"PWNED\n","skip_lsp":True})
     k="ok" if j["ok"] else j["error"]["code"]; res[k]=res.get(k,0)+1
 stop=True; th.join()
-print("H5 race outcomes:",res,"| victim still ORIG:",open("/tmp/opencode-hands/h-victim.txt").read().strip()=="ORIG")
+print("H5 race outcomes:",res,"| victim still ORIG:",open("$HANDS_TEST_DIR/h-victim.txt").read().strip()=="ORIG")
 # a5 stress: flip a symlink in at the new-file path while writes run (half point inside the workspace, half outside)
-os.makedirs(G,exist_ok=True); open(G+"/victim_in.txt","w").write("ORIG\n"); open("/tmp/opencode-hands/h-victim.txt","w").write("ORIG\n")
+os.makedirs(G,exist_ok=True); open(G+"/victim_in.txt","w").write("ORIG\n"); open("$HANDS_TEST_DIR/h-victim.txt","w").write("ORIG\n")
 state={"i":-1,"stop":False}
 def flip():
     while not state["stop"]:
         i=state["i"]
         if i<0:
             time.sleep(0.0005); continue
-        p=G+"/rx%d.txt"%i; tgt=("victim_in.txt" if i%2==0 else "/tmp/opencode-hands/h-victim.txt")
+        p=G+"/rx%d.txt"%i; tgt=("victim_in.txt" if i%2==0 else "$HANDS_TEST_DIR/h-victim.txt")
         try: os.symlink(tgt,p)
         except Exception: pass
         try: os.unlink(p) if os.path.islink(p) else None
@@ -81,18 +82,18 @@ for i in range(N):
     except Exception: pass
 state["stop"]=True; th.join()
 print("H5 stress %d writes outcomes:"%N,out)
-print("H5 stress victim_in intact:",open(G+"/victim_in.txt").read().strip()=="ORIG","| outside victim intact:",open("/tmp/opencode-hands/h-victim.txt").read().strip()=="ORIG")
+print("H5 stress victim_in intact:",open(G+"/victim_in.txt").read().strip()=="ORIG","| outside victim intact:",open("$HANDS_TEST_DIR/h-victim.txt").read().strip()=="ORIG")
 # a3
 h=raw(op="health")["result"]; print("H3 health counters:",h["counters"],"cgroup:",h["cgroup"],"retained",h["retained_file_times"])
 call("read",{"filePath":G+"/a.txt"}); h=raw(op="health")["result"]; print("H2 file_times after read:",[w["file_times"] for w in h["warm_instances"]])
 e=raw(op="evict",cwd=G); print("H2 explicit evict:",e["ok"],"|",raw(op="health")["result"]["counters"])
 call("read",{"filePath":G+"/a.txt"}); print("H2 file_times after fresh read:",[w["file_times"] for w in raw(op="health")["result"]["warm_instances"]])
 # LRU: two slots max, third evicts
-os.makedirs("/tmp/opencode-hands/rt-proj-i2",exist_ok=True); os.makedirs("/tmp/opencode-hands/rt-proj-i3",exist_ok=True)
-call("glob",{"pattern":"*"},cwd="/tmp/opencode-hands/rt-proj-i2"); call("glob",{"pattern":"*"},cwd="/tmp/opencode-hands/rt-proj-i3")
+os.makedirs("$HANDS_TEST_DIR/rt-proj-i2",exist_ok=True); os.makedirs("$HANDS_TEST_DIR/rt-proj-i3",exist_ok=True)
+call("glob",{"pattern":"*"},cwd="$HANDS_TEST_DIR/rt-proj-i2"); call("glob",{"pattern":"*"},cwd="$HANDS_TEST_DIR/rt-proj-i3")
 c=raw(op="health")["result"]["counters"]; print("H3 after LRU:",c)
 # a6 polish
 t=time.time(); j=raw(op="call",tool="bash",cwd=G,args={"command":"  python3 slow.py","timeout":40000}); print("P1 leading-space python3 slow.py:", "OK" if j["ok"] else "ERR "+j["error"]["code"], str(j["result"])[-60:].replace("\n"," ") if j["ok"] else j["error"]["message"][:80], "| %.1fs"%(time.time()-t))
 PY
 kill -TERM $SP; for i in $(seq 1 30); do kill -0 $SP 2>/dev/null || break; sleep 0.2; done; kill -0 $SP 2>/dev/null && echo STILL || echo "server exited"
-rm -rf $G /tmp/opencode-hands/rt-proj-i2 /tmp/opencode-hands/rt-proj-i3 /tmp/opencode-hands/h-victim.txt
+rm -rf $G $HANDS_TEST_DIR/rt-proj-i2 $HANDS_TEST_DIR/rt-proj-i3 $HANDS_TEST_DIR/h-victim.txt
