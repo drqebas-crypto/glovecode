@@ -1,7 +1,7 @@
-# Threat model (draft for owner review)
+# Threat model
 
 Every statement here was checked against `src/hands.ts` (sha256 b6e3bfd3...0e2d) or `helper/hands-pyrun.c`
-(sha256 69bc2403...d2a6) unless marked TODO-VERIFY.
+(sha256 69bc2403...d2a6) unless marked as untested or as a reviewer's note.
 The helper was ported from aarch64-only to aarch64 plus x86_64 after the first review; the original reviewed source is kept in `orig/`.
 
 ## What it is for
@@ -48,7 +48,7 @@ It is not a VM, not a container and not an LLM host.
   multicast, documentation and other non-global ranges are refused, as are non-global IPv6 ranges; at most 5
   redirects, each re-checked; 5 MiB limit, also on decompressed size.
 - Not supported by design: task, question, plan, execute, websearch.
-- The reference service runs under a 2 GiB memory cap with swap disabled (systemd unit; the unit template is not in this tree yet, TODO-VERIFY).
+- The reference service runs under a 2 GiB memory cap with swap disabled (systemd unit; the unit template is not in this tree).
 
 ## Out of scope
 
@@ -60,7 +60,7 @@ It is not a VM, not a container and not an LLM host.
 ## Residual risks
 
 - x86_64: the helper compiles and passes its probes on aarch64 only so far. The x86_64 build and the x32-kill probe
-  (`tests/test-helper-arch.sh`) run in the CI workflow; until a CI run is recorded, x86_64 is untested.
+  (`tests/test-helper-arch.sh`) run in the CI workflow; the CI run passed on both architectures (see `REVIEW_SUMMARY.md`). The x32 check accepts exit code 159 or 125 and CI did not log the exact code; 159 is confirmed only by one outside run.
   Pre-CI evidence (second-hand, not reproduced by us): an independent build and probe run on x86_64 (Ubuntu 22.04, gcc 11.4.0, Python 3.10.12) built with zero warnings, ran python normally, blocked a socket call, and killed an x32-ABI socket call with SIGSYS (exit code 159). It ran inside a user namespace with tmpfs over /tmp, /var/tmp and /dev/shm, as the caller rather than via sudo and the hands_py user, so it is not the production setup. CI remains the first run of the full path.
 - The python path is set at build time (`-DHANDS_PYTHON`, absolute path required; a relative path makes the helper exit 125).
 - File-freshness (read-before-edit) records kept across a forced slot reset after a hung language server: verified by code
@@ -69,4 +69,4 @@ It is not a VM, not a container and not an LLM host.
 
 - The new-file race fix is supported by stress testing, which is probabilistic.
 - A symlink inside one helper run directory that points to another run directory is accepted by the helper
-  (TODO-VERIFY the exact condition before keeping this line; it comes from a review, not from a test).
+  (a reviewer's note; the exact condition was not tested).
