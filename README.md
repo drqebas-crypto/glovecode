@@ -1,6 +1,7 @@
 # glovecode
 
-> DRAFT for owner review. Not published. Items marked TODO-VERIFY are not yet checked against a running host.
+> Early release, one maintainer, one reference host. Read `docs/THREAT_MODEL.md` and the known limits below before you run it
+> on anything you care about. It is not a VM or a container. Limits and untested items are stated plainly in this repository.
 
 A model-less Unix-socket execution daemon for AI agents. It exposes OpenCode's file, search, patch,
 LSP-diagnostics, MCP, web-fetch, skill, todo and bash tools, plus a locked-down python3, over a local socket.
@@ -16,9 +17,12 @@ edits to upstream files.
 
 ## Status
 
-- Runs today on one aarch64 Linux host. The python3 helper (`helper/hands-pyrun.c`) builds for aarch64 and
-  x86_64 (any other architecture is a compile error) and execs the python3 set at build time. The x86_64 build
-  has not been run yet outside CI: see `.github/workflows/ci.yml`. Only aarch64 has been run by hand.
+- Runs in production on one aarch64 Linux host. The python3 helper (`helper/hands-pyrun.c`) builds for aarch64 and
+  x86_64 (any other architecture is a compile error) and execs the python3 set at build time.
+- GitHub Actions (`.github/workflows/ci.yml`) builds the helper and the daemon and runs the full test suites on both
+  an x86_64 and an aarch64 runner. The runner is a full-sudo VM, so CI proves the build and the tests, not that the
+  sudoers rule is narrow. If you fork this, do not trigger the workflow from untrusted pull requests with
+  `pull_request_target`.
 - The client (`client/hands-client`) is the v2 client and takes its paths from the environment (below).
 - Review and test history: see `docs/REVIEW_SUMMARY.md`. Security model: `docs/THREAT_MODEL.md`.
   Error codes: `docs/ERROR_CODES.md`.
@@ -39,7 +43,8 @@ the `mcp-*` commands. Environment: `HANDS_SOCKET`, `HANDS_WORK_ROOT` (default `~
 
 ## Install
 
-TODO-VERIFY: the steps below are scripted but a full clean-room run is not recorded yet.
+Steps 1, 2 and 4 are what CI runs on every push, on a fresh runner. Step 3 (running the daemon under systemd) is not covered by CI.
+The scripts are called directly, so they need the executable bit (`chmod +x scripts/*.sh tests/*.sh client/hands-client`) if your checkout lost it.
 
 1. Build: `scripts/build.sh /abs/path/glovecode`. Needs Bun **1.3.4** (Bun 1.3.4 mis-bundles the `undici` re-export in
    `@effect/platform-node`, so `scripts/build-hands.mjs` swaps in a small shim; `hands` never makes an undici call),
@@ -54,7 +59,7 @@ TODO-VERIFY: the steps below are scripted but a full clean-room run is not recor
 
 ## Known limits
 
-- The python3 helper has only been run on aarch64 so far; x86_64 is built and tested by CI only (above).
+- On x86_64 the helper has only been run by CI and in one outside build-and-probe run, not on a long-running production host.
 - A symlink planted at a new-file name is refused (O_CREAT|O_EXCL|O_NOFOLLOW). The evidence is stress tests
   (three runs of 400 racing writes kept the victim file intact; the previous version did not), not a proof.
 - Overwriting an existing file that is swapped for a symlink between the check and the write is out of scope.
