@@ -1,14 +1,15 @@
-D=/tmp/opencode-hands; G=$D/rt-proj-h3; BUN=/home/ubuntu/.bun/bin/bun; CFG=$D/h-cfg3; FB=$D/h-fakebin
-export BUN_JSC_gcMaxHeapSize=268435456 OPENCODE_DISABLE_LSP_DOWNLOAD=true XDG_DATA_HOME=/home/ubuntu/.local/state/opencode-hands/data XDG_CONFIG_HOME=$CFG XDG_CACHE_HOME=/home/ubuntu/.local/state/opencode-hands/cache
+. "$(dirname "$0")/env.sh"
+D=$HANDS_TEST_DIR; G=$D/rt-proj-h3; BUN=$HANDS_BUN; CFG=$D/h-cfg3; FB=$D/h-fakebin
+export BUN_JSC_gcMaxHeapSize=268435456 OPENCODE_DISABLE_LSP_DOWNLOAD=true XDG_DATA_HOME=$HANDS_STATE_DIR/data XDG_CONFIG_HOME=$CFG XDG_CACHE_HOME=$HANDS_STATE_DIR/cache
 cd /tmp; rm -rf $G $CFG $FB; mkdir -p $G $CFG/opencode $FB; echo hi > $G/a.txt; echo 'module x' > $G/go.mod; printf 'package x\n' > $G/x.go
 printf '#!/bin/sh\nsleep 300\n' > $FB/gopls; chmod 755 $FB/gopls
-cp /tmp/h2/h-coll2.mjs $D/h-coll2.mjs
-export PATH=$FB:/home/ubuntu/.local/state/opencode-hands/bin:/home/ubuntu/.bun/bin:/usr/local/bin:/usr/bin:/bin
+cp $HERE/h-coll2.mjs $D/h-coll2.mjs
+export PATH=$FB:$HANDS_STATE_DIR/bin:$HANDS_BUN_DIR:/usr/local/bin:/usr/bin:/bin
 cat > $CFG/opencode/opencode.json <<J
 {"mcp":{"a":{"type":"local","command":["$BUN","$D/h-coll2.mjs","b__c"],"enabled":true},"a__b":{"type":"local","command":["$BUN","$D/h-coll2.mjs","c"],"enabled":true}}}
 J
 SOCK=$D/rt-2h3.sock; rm -f $SOCK
-cd /home/ubuntu/.local/state/opencode-hands 2>/dev/null || cd /tmp
+cd $HANDS_STATE_DIR 2>/dev/null || cd /tmp
 "$@" serve --socket $SOCK --max-instances 3 --idle-ttl-ms 1800000 --default-timeout-ms 30000 > $D/2h3-server.log 2>&1 &
 SP=$!; for i in $(seq 1 50); do [ -S $SOCK ] && break; sleep 0.2; done; sleep 1
 echo "binary: $(sha256sum "$1" | cut -c1-16)"
@@ -41,5 +42,5 @@ j=call("mcp__a__b__c",{}); print("C5 call collided name ->",short(j))
 PY
 kill -TERM $SP; for i in $(seq 1 30); do kill -0 $SP 2>/dev/null || break; sleep 0.2; done; kill -0 $SP 2>/dev/null && echo STILL || echo "server exited"
 tail -12 $D/2h3-server.log | cut -c1-200
-echo "leftover fake gopls: $(pgrep -u ubuntu -f 'sleep 300' | wc -l)"; pkill -u ubuntu -f 'sleep 300'
+echo "leftover fake gopls: $(pgrep -u $(id -u) -f 'sleep 300' | wc -l)"; pkill -u $(id -u) -f 'sleep 300'
 rm -rf $G $CFG $FB $D/h-coll2.mjs
