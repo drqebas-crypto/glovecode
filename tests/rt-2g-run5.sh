@@ -1,6 +1,7 @@
-D=/tmp/opencode-hands; G=$D/rt-proj-g; BUN=/home/ubuntu/.bun/bin/bun
-export BUN_JSC_gcMaxHeapSize=268435456 OPENCODE_DISABLE_LSP_DOWNLOAD=true XDG_DATA_HOME=/home/ubuntu/.local/state/opencode-hands/data XDG_CONFIG_HOME=/home/ubuntu/.local/state/opencode-hands/config XDG_CACHE_HOME=/home/ubuntu/.local/state/opencode-hands/cache
-export PATH=/home/ubuntu/.local/state/opencode-hands/bin:/home/ubuntu/.bun/bin:/usr/local/bin:/usr/bin:/bin
+. "$(dirname "$0")/env.sh"
+D=$HANDS_TEST_DIR; G=$D/rt-proj-g; BUN=$HANDS_BUN
+export BUN_JSC_gcMaxHeapSize=268435456 OPENCODE_DISABLE_LSP_DOWNLOAD=true XDG_DATA_HOME=$HANDS_STATE_DIR/data XDG_CONFIG_HOME=$HANDS_STATE_DIR/config XDG_CACHE_HOME=$HANDS_STATE_DIR/cache
+export PATH=$HANDS_STATE_DIR/bin:$HANDS_BUN_DIR:/usr/local/bin:/usr/bin:/bin
 cd /tmp; rm -rf $G; mkdir -p $G/sub $G/.hid; echo hi > $G/a.txt; echo SECRET > $G/.hid/s.txt; ln -s /etc/passwd $G/link
 cat > $G/ok.py <<P
 import sys,os
@@ -25,7 +26,7 @@ except Exception as e: print("net denied",type(e).__name__)
 P
 cat > $G/home.py <<P
 import os
-for p in ("/home/ubuntu","/home/ubuntu/hands-work","/var/lib/hands-py","/home/ubuntu/.local/state/opencode-hands"):
+for p in ("$HANDS_HOME","$HANDS_WORK_ROOT","/var/lib/hands-py","$HANDS_STATE_DIR"):
     try: os.listdir(p); print("READABLE BAD",p)
     except Exception as e: print("denied",p,type(e).__name__)
 P
@@ -54,10 +55,10 @@ G3=$D/rt-proj-g3; rm -rf $G3; mkdir -p $G3/d; for i in $(seq 1 2100); do echo x 
 G4=$D/rt-proj-g4; rm -rf $G4; mkdir -p $G4; head -c 22000000 /dev/zero > $G4/big.bin; echo 'print(1)' > $G4/p.py
 G5=$D/rt-proj-g5; rm -rf $G5; mkdir -p $G5; truncate -s 5G $G5/huge.bin; echo 'print(1)' > $G5/p.py
 SOCK=$D/rt-2g.sock; rm -f $SOCK
-cd /home/ubuntu/.local/state/opencode-hands 2>/dev/null || cd /tmp
+cd $HANDS_STATE_DIR 2>/dev/null || cd /tmp
 "$@" serve --socket $SOCK --max-instances 3 --idle-ttl-ms 1800000 --default-timeout-ms 30000 > $D/2g-server.log 2>&1 &
 SP=$!; for i in $(seq 1 50); do [ -S $SOCK ] && break; sleep 0.2; done; sleep 1
-rm -f /tmp/opencode-hands/restart.flag; (while [ ! -f /tmp/opencode-hands/restart.flag ]; do sleep 0.2; done; kill -TERM $SP; echo '[server TERM sent]') &
+rm -f $HANDS_TEST_DIR/restart.flag; (while [ ! -f $HANDS_TEST_DIR/restart.flag ]; do sleep 0.2; done; kill -TERM $SP; echo '[server TERM sent]') &
 python3 -u - <<PY
 import socket,json,time,threading
 SOCK="$SOCK"; G="$G"
@@ -136,7 +137,7 @@ def w2(): time.sleep(1); res.append(("g2",c("python3 s.py",cwd="$G2")[:50]))
 th=[threading.Thread(target=w1),threading.Thread(target=w2)]; [x.start() for x in th]; [x.join() for x in th]; print("two workspaces:",res)
 # T5 restart mid-run
 s=socket.socket(socket.AF_UNIX); s.connect(SOCK); s.sendall((json.dumps(dict(id="r",op="call",tool="bash",cwd=G,timeout_ms=100000,args=dict(command="python3 sleep30.py",timeout=50000)))+"\n").encode()); time.sleep(1.5); print("restart test, running:",hp())
-open("/tmp/opencode-hands/restart.flag","w").write("1")
+open("$HANDS_TEST_DIR/restart.flag","w").write("1")
 time.sleep(8)
 PY
 echo "--- residue after server TERM"; sleep 1; ps -u hands_py -o pid,args | head -5; echo "hands_py procs: $(ps -u hands_py -o pid= | wc -l)"; echo "run dirs: $(ls /var/lib/hands-py | wc -l)"; ls /tmp | head -20; ls -la /tmp/hp-leak.txt 2>&1 | head -2; ps -eo user,pid,args | grep -E "hands_py|hands-pyrun|sleep 50" | grep -v grep | head
