@@ -1,10 +1,11 @@
-D=/tmp/opencode-hands; G=$D/rt-proj-h; BUN=/home/ubuntu/.bun/bin/bun; CFG=$D/h-cfg
-export BUN_JSC_gcMaxHeapSize=268435456 OPENCODE_DISABLE_LSP_DOWNLOAD=true XDG_DATA_HOME=/home/ubuntu/.local/state/opencode-hands/data XDG_CONFIG_HOME=$CFG XDG_CACHE_HOME=/home/ubuntu/.local/state/opencode-hands/cache
-export PATH=/home/ubuntu/.local/state/opencode-hands/bin:/home/ubuntu/.bun/bin:/usr/local/bin:/usr/bin:/bin
+. "$(dirname "$0")/env.sh"
+D=$HANDS_TEST_DIR; G=$D/rt-proj-h; BUN=$HANDS_BUN; CFG=$D/h-cfg
+export BUN_JSC_gcMaxHeapSize=268435456 OPENCODE_DISABLE_LSP_DOWNLOAD=true XDG_DATA_HOME=$HANDS_STATE_DIR/data XDG_CONFIG_HOME=$CFG XDG_CACHE_HOME=$HANDS_STATE_DIR/cache
+export PATH=$HANDS_STATE_DIR/bin:$HANDS_BUN_DIR:/usr/local/bin:/usr/bin:/bin
 cd /tmp; rm -rf $G $CFG; mkdir -p $G $CFG/opencode; echo hi > $G/a.txt
 printf 'import subprocess;subprocess.Popen(["sleep","50"]);print("spawned")\n' > $G/left.py
 printf 'print("plain")\n' > $G/plain.py
-cp /tmp/h2/h-coll.mjs $D/h-coll.mjs
+cp $HERE/h-coll.mjs $D/h-coll.mjs
 cat > $CFG/opencode/opencode.json <<J
 {"mcp":{"coll":{"type":"local","command":["$BUN","$D/h-coll.mjs"],"enabled":true}}}
 J
@@ -12,7 +13,7 @@ J
 mkdir -p /var/lib/hands-py/run-h2test-fresh /var/lib/hands-py/run-h2test-old; touch /var/lib/hands-py/run-h2test-fresh/f /var/lib/hands-py/run-h2test-old/f
 touch -d '10 minutes ago' /var/lib/hands-py/run-h2test-old /var/lib/hands-py/run-h2test-old/f
 SOCK=$D/rt-2h2.sock; rm -f $SOCK
-cd /home/ubuntu/.local/state/opencode-hands 2>/dev/null || cd /tmp
+cd $HANDS_STATE_DIR 2>/dev/null || cd /tmp
 "$@" serve --socket $SOCK --max-instances 2 --idle-ttl-ms 1800000 --default-timeout-ms 30000 > $D/2h2-server.log 2>&1 &
 SP=$!; for i in $(seq 1 50); do [ -S $SOCK ] && break; sleep 0.2; done; sleep 1
 echo "S1 sweep: fresh kept: $([ -d /var/lib/hands-py/run-h2test-fresh ] && echo yes || echo NO) | 10-min-old removed: $([ -d /var/lib/hands-py/run-h2test-old ] && echo NO || echo yes)"
