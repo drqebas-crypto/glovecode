@@ -16,9 +16,10 @@ edits to upstream files.
 
 ## Status
 
-- Runs today on one aarch64 Linux host. The python3 helper (`helper/hands-pyrun.c`) is aarch64-only
-  (any other architecture is killed by its seccomp filter) and runs `/usr/bin/python3.12`. An x86_64 and
-  configurable-python port is planned, not done.
+- Runs today on one aarch64 Linux host. The python3 helper (`helper/hands-pyrun.c`) builds for aarch64 and
+  x86_64 (any other architecture is a compile error) and execs the python3 set at build time. The x86_64 build
+  has not been run yet outside CI: see `.github/workflows/ci.yml`. Only aarch64 has been run by hand.
+- The client (`client/hands-client`) is the v2 client and takes its paths from the environment (below).
 - Review and test history: see `docs/REVIEW_SUMMARY.md`. Security model: `docs/THREAT_MODEL.md`.
   Error codes: `docs/ERROR_CODES.md`.
 
@@ -33,19 +34,27 @@ hands-client call bash  --ws demo --args-json '{"command":"python3 hello.py"}'
 
 Every run prints valid JSON on stdout. Exit codes: 0 ok, 1 daemon refused (not retryable), 2 daemon error
 (retryable, retries used up), 3 client, usage or transport failure. `hands-client` also has `batch`, `evict` and
-the `mcp-*` commands. At the moment the client has host paths and a user name hardcoded (TODO before release).
+the `mcp-*` commands. Environment: `HANDS_SOCKET`, `HANDS_WORK_ROOT` (default `~/hands-work`), `HANDS_STATE_DIR` (audit log, default
+`~/.local/state/glovecode`), `HANDS_USER` (service user name, used only in the wrong-user error hint).
 
 ## Install
 
-TODO-VERIFY: build and install steps are being parameterized and will be written from a clean-room run.
-What is known: the daemon runs as a systemd user service listening on a socket in the user's runtime dir,
-under a 2 GiB memory cap with swap disabled; the helper is installed root-owned (0755, never setuid) at
-`/usr/local/libexec/hands-pyrun`; python3 runs as a second user (`hands_py`) reached through one narrow sudo rule.
-Building the daemon needs Bun; see `scripts/build.sh` (TODO) for the `undici` shim the build currently needs.
+TODO-VERIFY: the steps below are scripted but a full clean-room run is not recorded yet.
+
+1. Build: `scripts/build.sh /abs/path/glovecode`. Needs Bun **1.3.4** (Bun 1.3.4 mis-bundles the `undici` re-export in
+   `@effect/platform-node`, so `scripts/build-hands.mjs` swaps in a small shim; `hands` never makes an undici call),
+   git, and network access to fetch the pinned upstream commit (`UPSTREAM_COMMIT`) into `.upstream/`.
+2. Helper: read `scripts/install-helper.sh`, try `scripts/install-helper.sh --print SERVICE_USER`, then run it as root.
+   It creates the `hands_py` user, builds and installs the helper root-owned `0755` (never setuid), creates
+   `/var/lib/hands-py` (owner SERVICE_USER, group `hands_py`, mode `2710`), and installs a sudoers drop-in
+   (`SERVICE_USER ALL=(hands_py) NOPASSWD: /usr/local/libexec/hands-pyrun`) after `visudo -cf`.
+3. Run: `glovecode serve --socket /path/to.sock`. A systemd user unit template is not in this tree yet.
+   The reference host runs the daemon under a 2 GiB memory cap with swap disabled.
+4. Test: `tests/run-all.sh /abs/path/glovecode` (needs the helper, ripgrep, git, python3 and the `.upstream/` checkout from step 1).
 
 ## Known limits
 
-- aarch64 only for python3 (above).
+- The python3 helper has only been run on aarch64 so far; x86_64 is built and tested by CI only (above).
 - A symlink planted at a new-file name is refused (O_CREAT|O_EXCL|O_NOFOLLOW). The evidence is stress tests
   (three runs of 400 racing writes kept the victim file intact; the previous version did not), not a proof.
 - Overwriting an existing file that is swapped for a symlink between the check and the write is out of scope.
