@@ -44,6 +44,9 @@ jobs:
           DEBIAN_FRONTEND: noninteractive
         run: sudo apt-get update -q && sudo apt-get install -y -q ripgrep git gcc python3
 
+      - name: Make scripts executable
+        run: chmod +x scripts/*.sh tests/*.sh client/hands-client
+
       - name: Install helper (compiles it with -Wall -Wextra -Werror)
         run: |
           scripts/install-helper.sh --print "$USER"
