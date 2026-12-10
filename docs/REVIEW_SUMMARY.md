@@ -1,4 +1,4 @@
-# Review and test summary (draft for owner review)
+# Review and test summary
 
 A summary of findings, limits and dates. It does not include the reviewers' raw messages or operational logs.
 
@@ -6,7 +6,7 @@ A summary of findings, limits and dates. It does not include the reviewers' raw 
 
 Each phase was built in the single overlay file, typechecked, run against regression and stress scripts on
 the target host, and reviewed by an external LLM reviewer (a Gemini model) and a second independent reviewer
-before installation. The owner ordered the installs of 2H and 2I.
+before installation. The installs of 2H and 2I were made only on the host owner's explicit go-ahead.
 
 ## 9 December 2026
 
@@ -26,9 +26,17 @@ before installation. The owner ordered the installs of 2H and 2I.
 - The python3 helper was ported to x86_64 (compile-time architecture select, x32 kill, `-DHANDS_PYTHON`).
   The external LLM reviewer approved the plan with three conditions: guard each architecture-specific syscall with
   `#ifdef`, require an absolute python path and fail closed otherwise, and add an x86_64 probe test. All three are in.
-- Tested: the port compiles clean under `-Wall -Wextra -Werror` on aarch64 and passes the probe there. Not yet tested:
-  the x86_64 build and the x32 probe (the reference host is aarch64). A CI workflow runs both on an x86_64 runner.
-  Pre-CI evidence (second-hand, not reproduced by us): an independent build and probe run on x86_64 (Ubuntu 22.04, gcc 11.4.0, Python 3.10.12) built with zero warnings, ran python normally, blocked a socket call, and killed an x32-ABI socket call with SIGSYS (exit code 159). It ran inside a user namespace with tmpfs over /tmp, /var/tmp and /dev/shm, as the caller rather than via sudo and the hands_py user, so it is not the production setup. CI remains the first run of the full path.
+- Tested by hand: the port compiles clean under `-Wall -Wextra -Werror` on aarch64 and passes the probe there. The
+  x86_64 build and the x32 probe run in the CI workflow on an x86_64 runner (see below for the recorded runs).
+  Before CI: an independent build and probe run on x86_64 by a third party, not reproduced by us (Ubuntu 22.04, gcc 11.4.0, Python 3.10.12) built with zero warnings, ran python normally, blocked a socket call, and killed an x32-ABI socket call with SIGSYS (exit code 159). It ran inside a user namespace with tmpfs over /tmp, /var/tmp and /dev/shm, as the caller rather than via sudo and the hands_py user, so it is not the production setup.
+- CI, 10 December 2026, GitHub-hosted runners: x86_64 (ubuntu-24.04, gcc 13.3.0, Python 3.12.3, Bun 1.3.4) and aarch64
+  (ubuntu-24.04-arm). The first run failed after 32 seconds because the scripts lost their executable bit when they were
+  pushed through the API; a chmod step in the workflow fixed that. The next run passed all 20 checks on both
+  architectures: 2E2 shell policy (109 pass), 2F regression, python network and write denial, the symlink race
+  stress, the helper architecture probe, the sweep checks and the client smoke test. The helper was installed with
+  `/var/lib/hands-py` at mode 2710 and compiled with `-Wall -Wextra -Werror` without warnings. On x86_64 the probe's
+  x32 check passed; it accepts exit code 159 (killed by SIGSYS) or 125, and the exact code was not printed to the CI
+  log, so the 159 value is known only from the third-party run above. Source: the job logs of the second run.
 - The test scripts were parameterized (no host paths). Against the installed 2I binary they reproduce the earlier
   result on aarch64: 2E2 shell policy with the two out-of-date expectations updated, 2F, 2G, 2H and 2I suites run through.
 
