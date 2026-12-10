@@ -3,10 +3,10 @@
  *
  *   hands-pyrun TIMEOUT_S DIR PYARGS...
  *
- * Runs /usr/bin/python3.12 -B -E -s PYARGS... with cwd DIR, as the calling user (the daemon reaches it with
+ * Runs the python3 named at build time (HANDS_PYTHON, default /usr/bin/python3) -B -E -s PYARGS... with cwd DIR, as the calling user (the daemon reaches it with
  * `sudo -n -u hands_py`). Never runs as root, never installs setuid. Enforcement happens before exec and is
  * inherited by every descendant:
- *   - PR_SET_NO_NEW_PRIVS, then a seccomp-BPF filter (aarch64 only, any other arch is killed) that makes
+ *   - PR_SET_NO_NEW_PRIVS, then a seccomp-BPF filter (aarch64 or x86_64 builds, any other syscall ABI is killed; on x86_64 the x32 ABI is killed too) that makes
  *     socket/connect/bind/listen/accept/send*, io_uring, ptrace, bpf, mount family, namespaces, keyctl... fail with EPERM.
  *     socketpair() stays allowed (asyncio self-pipe); it cannot reach another process.
  *   - rlimits: CPU 30 s, address space 1 GiB, file size 10 MiB, no core, 128 fds, 64 processes.
@@ -44,7 +44,20 @@
 #ifndef AUDIT_ARCH_AARCH64
 #define AUDIT_ARCH_AARCH64 (EM_AARCH64 | __AUDIT_ARCH_64BIT | __AUDIT_ARCH_LE)
 #endif
-#define PY "/usr/bin/python3.12"
+#ifndef AUDIT_ARCH_X86_64
+#define AUDIT_ARCH_X86_64 (EM_X86_64 | __AUDIT_ARCH_64BIT | __AUDIT_ARCH_LE)
+#endif
+#if defined(__aarch64__)
+#define HANDS_AUDIT_ARCH AUDIT_ARCH_AARCH64
+#elif defined(__x86_64__)
+#define HANDS_AUDIT_ARCH AUDIT_ARCH_X86_64
+#else
+#error "hands-pyrun supports only aarch64 and x86_64"
+#endif
+/* Absolute path of the python3 to exec. Override with -DHANDS_PYTHON='"/usr/bin/python3.12"'. */
+#ifndef HANDS_PYTHON
+#define HANDS_PYTHON "/usr/bin/python3"
+#endif
 
 static const int DENY[] = {
 #ifdef SYS_socket
@@ -167,6 +180,18 @@ static const int DENY[] = {
 #ifdef SYS_swapoff
     SYS_swapoff,
 #endif
+#ifdef SYS_kexec_file_load
+    SYS_kexec_file_load,
+#endif
+#ifdef SYS_iopl
+    SYS_iopl,
+#endif
+#ifdef SYS_ioperm
+    SYS_ioperm,
+#endif
+#ifdef SYS_modify_ldt
+    SYS_modify_ldt,
+#endif
 };
 #define NDENY (sizeof(DENY) / sizeof(DENY[0]))
 
@@ -189,9 +214,14 @@ static void install_filter(void) {
   struct sock_filter f[8 + NDENY * 2 + 2];
   size_t n = 0;
   f[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch));
-  f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_AARCH64, 1, 0);
+  f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, HANDS_AUDIT_ARCH, 1, 0);
   f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS);
   f[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr));
+#if defined(__x86_64__)
+  /* x32 syscalls share AUDIT_ARCH_X86_64 and set bit 0x40000000 in the number; kill them so they cannot dodge the deny list. */
+  f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, 0x40000000u, 0, 1);
+  f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS);
+#endif
   for (size_t i = 0; i < NDENY; i++) {
     f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (unsigned)DENY[i], 0, 1);
     f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM);
@@ -309,7 +339,8 @@ int main(int argc, char **argv) {
     for (int i = 3; i < argc; i++) py[k++] = argv[i];
     py[k] = NULL;
     char *env[] = {"PATH=/usr/bin:/bin", "LANG=C.UTF-8", "HOME=/nonexistent", "TMPDIR=/tmp", "PYTHONHASHSEED=0", NULL};
-    execve(PY, py, env);
+    if (HANDS_PYTHON[0] != '/') _exit(125); /* fail closed: never resolve relative to the run directory */
+    execve(HANDS_PYTHON, py, env);
     _exit(125);
   }
   setpgid(child, child);
